@@ -1,0 +1,319 @@
+---
+title: 'Corporate Innovation and Stock Returns: Evidence from US Patents (2011–2019)'
+author: "Lau Kai Yiu (3036240230), Liu Cheng-Chun (3036188987), WONG, Chung Po Marcus
+  (3036239451)"
+subtitle: "Disentangling Raw Patent Quantity from Citation-Weighted Technological
+  Influence in Equity Pricing"
+output:
+  html_document:
+    df_print: paged
+  pdf_document: null
+geometry: margin=0.5in
+fontsize: 10pt
+urlcolor: blue
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, warning = FALSE, message = FALSE)
+library(RPostgres)
+library(DBI)
+library(dplyr)
+library(dbplyr)
+library(lubridate)
+library(stargazer)
+library(knitr)
+library(kableExtra)
+library(tibble)
+library(ggplot2)
+library(scales)
+```
+
+```{r, echo = FALSE}
+# 7. Load Local .rds Files
+patents     <- readRDS('patents.rds')
+citations   <- readRDS('citations.rds')
+patent.link <- readRDS('patent.link.rds')
+comp        <- readRDS('comp.rds')
+msf         <- readRDS('msf.rds')
+msi         <- readRDS('msi.rds')
+link.table  <- readRDS('link.table.rds')
+```
+
+```{r,  warning=FALSE, echo = FALSE}
+# 8. Construct Firm-Year Innovation Measures (Quantity & Influence)
+
+# 1. Calculate forward citations per patent (how many times each patent is cited)
+# Check glimpse(citations) to confirm the cited patent column name (e.g., cited_patnum or patnum_cited)
+patent_cites <- 
+  citations %>%
+  group_by(patnum = cited_patnum) %>%
+  summarise(n_cites = n(), .groups = "drop")
+
+# 2. Merge patent metadata with forward citations and Compustat link
+# Check glimpse(patents) and glimpse(patent.link) to confirm grant_date / patnum / gvkey
+firm_patents <- 
+  patents %>%
+  mutate(grant_year = year(grantdate)) %>%
+  filter(grant_year >= 2011, grant_year <= 2019) %>%
+  left_join(patent_cites, by = 'patnum') %>%
+  mutate(n_cites = coalesce(n_cites, 0)) %>%
+  # Adjust citations for truncation bias (scale by same-year average citations)
+  group_by(grant_year) %>%
+  mutate(adj_cites = n_cites / mean(n_cites, na.rm = TRUE)) %>%
+  ungroup() %>%
+  inner_join(patent.link, by = 'patnum') %>%
+  # Aggregate to firm-year level
+  group_by(gvkey, fyear = grant_year) %>%
+  summarise(
+    patent_count     = n_distinct(patnum),
+    total_cites      = sum(n_cites, na.rm = TRUE),
+    total_adj_cites  = sum(adj_cites, na.rm = TRUE),
+    .groups = 'drop'
+  )
+```
+
+```{r, warning=FALSE, message=FALSE, echo = FALSE}
+# 9. Merge with Compustat & CRSP (12-Month Future CAR)
+
+# 1. Merge firm-year patent metrics with Compustat accounting fundamentals (2011–2019)
+firm_data <- 
+  comp %>%
+  filter(fyear >= 2011, fyear <= 2019, at > 0) %>%
+  left_join(firm_patents, by = c('gvkey', 'fyear')) %>%
+  mutate(
+    # Assign 0 to firm-years with no matched patents or missing R&D expenditure (standard convention)
+    patent_count    = coalesce(patent_count, 0),
+    total_adj_cites = coalesce(total_adj_cites, 0),
+    xrd             = coalesce(xrd, 0),
+    
+    # Innovation variables: log(1 + x) mitigates right-skewness; asset-scaling normalizes for firm size
+    ln_patents   = log(1 + patent_count),
+    ln_adj_cites = log(1 + total_adj_cites),
+    pat_per_at   = patent_count / at,
+    cites_per_at = total_adj_cites / at,
+    
+    # Standard financial control variables
+    mkt_cap = prcc_f * csho,                          # Fiscal year-end equity market capitalization
+    size    = ifelse(mkt_cap > 0, log(mkt_cap), NA),  # Firm size: ln(Market Cap)
+    bm      = ifelse(mkt_cap > 0, ceq / mkt_cap, NA), # Book-to-market equity ratio
+    roa     = oiadp / at,                             # Operating profitability (Return on Assets)
+    rd_int  = xrd / at,                               # R&D intensity (R&D expense / Total Assets)
+    sic2    = substr(as.character(sich), 1, 2)        # 2-digit SIC code for industry fixed effects
+  ) %>%
+  # Remove observations with missing or infinite control variables
+  filter(is.finite(size), is.finite(bm), is.finite(roa))
+
+# 2. Calculate monthly market-adjusted abnormal returns (stock return minus value-weighted market index)
+crsp_abn <- 
+  msf %>%
+  left_join(msi, by = 'date') %>%
+  mutate(abn_ret = ret - vwretd) %>%
+  select(permno, date, abn_ret)
+
+# 3. Link Compustat to CRSP and compute 12-month future CAR (t+4 to t+15 months)
+analysis_data <- 
+  firm_data %>%
+  left_join(link.table, by = 'gvkey', relationship = 'many-to-many') %>% # Keep only links active on the firm's fiscal year-end date (datadate)
+  filter(datadate >= linkdt, datadate <= linkenddt) %>%
+  mutate(
+    ret_start = floor_date(datadate %m+% months(4), 'month'),
+    ret_end   = ceiling_date(datadate %m+% months(15), 'month') - days(1)
+  ) %>% # Wait 4 months after fiscal year-end to eliminate look-ahead bias (ensuring 10-K/patent availability)
+        # Hold for 12 months: from month t+4 through month t+15
+  
+  # Non-equi range join matching each firm-year to its exact 12 monthly return observations in CRSP
+  inner_join(crsp_abn, by = join_by(permno, ret_start <= date, ret_end >= date)) %>%
+  group_by(gvkey, fyear, sic2, patent_count, total_adj_cites, ln_patents,
+           ln_adj_cites, pat_per_at, cites_per_at, size, bm, roa, rd_int) %>%
+  summarise(
+    CAR = sum(abn_ret, na.rm = TRUE),
+    n_months = n(),
+    .groups = 'drop'
+  ) %>%
+  # Require a complete 12-month return history to prevent partial-year survivorship distortion
+  filter(n_months == 12, is.finite(CAR))
+```
+
+```{r, echo = FALSE}
+# 10: Portfolio Sorting (Testing Quantity, Influence, and Mispricing)
+
+# Restrict to actively patenting firm-years (patent_count > 0) and sort annually into quintiles
+# Sorting within each fiscal year (group_by(fyear)) prevents time-trend contamination
+portfolios <- 
+  analysis_data %>%
+  filter(patent_count > 0) %>%
+  group_by(fyear) %>%
+  mutate(
+    qty_quintile  = ntile(pat_per_at, 5), # Quintiles of asset-scaled patent quantity (1=Low, 5=High)
+    qual_quintile = ntile(cites_per_at, 5) # Quintiles of asset-scaled citation influence (1=Low, 5=High)
+  ) %>%
+  ungroup()
+
+# Calculate sample size, mean 12-month CAR, standard deviation, and t-statistic by Influence Quintile
+qual_summary <- 
+  portfolios %>%
+  group_by(qual_quintile) %>%
+  summarise(
+    N = n(),
+    Mean_CAR = mean(CAR, na.rm = TRUE),
+    SD_CAR   = sd(CAR, na.rm = TRUE),
+    t_stat   = Mean_CAR / (SD_CAR / sqrt(N)),
+    .groups  = 'drop'
+  )
+
+# Compute sample size, mean 12-month CAR, standard deviation, and t-statistic by Quantity Quintile
+qty_summary <-
+  portfolios %>%
+  group_by(qty_quintile) %>%
+  summarise(
+    N = n(),
+    Mean_CAR = mean(CAR, na.rm = TRUE),
+    SD_CAR   = sd(CAR, na.rm = TRUE),
+    t_stat   = Mean_CAR / (SD_CAR / sqrt(N)),
+    .groups  = 'drop'
+  )
+
+# Long-Short Hedge Portfolio (Q5 - Q1) t-test
+q5_ret <- 
+  portfolios %>% filter(qual_quintile == 5) %>% pull(CAR)
+q1_ret <- 
+  portfolios %>% filter(qual_quintile == 1) %>% pull(CAR)
+spread_test <- t.test(q5_ret, q1_ret)
+```
+
+```{r, comment=NA, warning=FALSE, message=FALSE, echo = FALSE}
+# 11: Regression Analysis (Controlling for Risk Factors)
+
+# Model 1: Patent Quantity only
+m1 <- lm(CAR ~ ln_patents + size + bm + roa + rd_int + factor(fyear), data = analysis_data)
+
+# Model 2: Patent Influence (Citation-Weighted) only
+m2 <- lm(CAR ~ ln_adj_cites + size + bm + roa + rd_int + factor(fyear), data = analysis_data)
+
+# Model 3: Horse-race (Quantity vs. Influence together)
+m3 <- lm(CAR ~ ln_patents + ln_adj_cites + size + bm + roa + rd_int + factor(fyear), data = analysis_data)
+
+# Model 4: Horse-race with Year + Industry (2-digit SIC) Fixed Effects
+m4 <-
+  lm(
+    CAR ~ ln_patents + ln_adj_cites + size + bm + roa + rd_int +
+      factor(fyear) + factor(sic2),
+    data = analysis_data
+  )
+```
+
+> **Core Finding:** Innovation quality—not mere patent volume—drives persistent equity outperformance. Buying top-quintile citation-weighted innovators and shorting bottom-quintile innovators generates an annual abnormal return spread of **+6.10%** ($t = 3.77$, $p = 0.00016$). Within the same 2-digit SIC industry, raw patent counts and R&D intensity lose significance, while citation-weighted patent influence remains positive and significant ($\beta = 0.011$, $p < 0.05$).
+
+---
+
+### 1. MOTIVATION & RESEARCH QUESTIONS
+Under semi-strong market efficiency, public patent grants should be rapidly priced. However, immediate expensing of R&D under US GAAP (ASC 730) depresses current earnings and book equity, while limited investor attention and strategic "patent thickets" obscure true technological value. This study tests three questions: **(RQ1)** Does patent volume predict higher future abnormal returns? **(RQ2)** Does citation-weighted influence carry incremental predictive power beyond patent counts within industries? **(RQ3)** Can a long-short innovation strategy exploit systematic market underreaction?
+
+### 2. DATA & EMPIRICAL METHODOLOGY
+**Sample:** 40,330 US firm-year observations (2011–2019), including 14,727 actively patenting firm-years and 734,144 granted patents matched across WRDS US Patents, Compustat, and CRSP (2011–2021 return window).
+
+**Measures & Alignment:** Forward citations are scaled by grant-year cohort means to remove truncation bias. Returns are measured as 12-month future market-adjusted Cumulative Abnormal Returns (CAR) over months $t+4$ to $t+15$ post-fiscal year-end to eliminate look-ahead bias.
+
+### 3. PORTFOLIO SORTING: PATENT INFLUENCE QUINTILES (N = 14,727 PATENTING FIRM-YEARS)
+
+```{r poster_table1}
+quintile_labels <- c(
+  "Quintile 1 (Lowest Technological Influence)",
+  "Quintile 2",
+  "Quintile 3",
+  "Quintile 4",
+  "Quintile 5 (Highest Technological Influence)"
+)
+
+port_tbl <- qual_summary %>%
+  mutate(
+    Quintile = quintile_labels[qual_quintile],
+    N_fmt    = comma(N),
+    CAR_fmt  = sprintf("%+.2f%%", Mean_CAR * 100),
+    SD_fmt   = sprintf("%.4f", SD_CAR),
+    t_fmt    = sprintf("%.2f", t_stat)
+  ) %>%
+  select(
+    `Citation-Weighted Influence Quintile (cites_per_at)` = Quintile,
+    `Firm-Years (N)` = N_fmt,
+    `Mean 12-Mo CAR` = CAR_fmt,
+    `Std. Dev.`      = SD_fmt,
+    `t-statistic`    = t_fmt
+  ) %>%
+  bind_rows(
+    tibble(
+      `Citation-Weighted Influence Quintile (cites_per_at)` = "Zero-Investment Long-Short Spread (Q5 - Q1)",
+      `Firm-Years (N)` = comma(length(q5_ret) + length(q1_ret)),
+      `Mean 12-Mo CAR` = sprintf("%+.2f%%", (mean(q5_ret, na.rm = TRUE) - mean(q1_ret, na.rm = TRUE)) * 100),
+      `Std. Dev.`      = "--",
+      `t-statistic`    = paste0(sprintf("%.2f", as.numeric(spread_test$statistic)), "***")
+    )
+  )
+
+kable(port_tbl, format = "latex", booktabs = TRUE, align = c("l", "r", "r", "r", "r")) %>%
+  kable_styling(latex_options = c("hold_position", "scale_down"), full_width = TRUE) %>%
+  row_spec(0, bold = TRUE, color = "white", background = "#13294B") %>%
+  row_spec(5, bold = TRUE, color = "#13294B", background = "#EDF3FA") %>%
+  row_spec(6, bold = TRUE, color = "#7A3E00", background = "#FFF3CD")
+```
+
+### 4. MULTIVARIATE HORSE-RACE REGRESSIONS (DEPENDENT VARIABLE: 12-MONTH FUTURE CAR)
+
+```{r poster_table2}
+fmt_coef <- function(model, var) {
+  coefs <- summary(model)$coefficients
+  if (!var %in% rownames(coefs)) return("--")
+  est   <- coefs[var, "Estimate"]
+  se    <- coefs[var, "Std. Error"]
+  p     <- coefs[var, "Pr(>|t|)"]
+  stars <- ifelse(p < 0.01, "***", ifelse(p < 0.05, "**", ifelse(p < 0.10, "*", "")))
+  sprintf("%.3f%s (%.3f)", est, stars, se)
+}
+
+fmt_nr2 <- function(model) {
+  paste0(comma(nobs(model)), " / ", sprintf("%.3f", summary(model)$r.squared))
+}
+
+reg_tbl <- tibble(
+  `Explanatory Variable` = c(
+    "ln_patents (Log Patent Quantity)",
+    "ln_adj_cites (Log Citation Influence)",
+    "rd_int (R&D / Total Assets)",
+    "size (Log Market Cap)",
+    "Controls (bm, roa) & Year Fixed Effects",
+    "2-Digit SIC Industry Fixed Effects",
+    "Observations (N) / R2"
+  ),
+  `Model (1) Quantity` = c(
+    fmt_coef(m1, "ln_patents"), fmt_coef(m1, "ln_adj_cites"),
+    fmt_coef(m1, "rd_int"), fmt_coef(m1, "size"),
+    "Yes", "No", fmt_nr2(m1)
+  ),
+  `Model (2) Influence` = c(
+    fmt_coef(m2, "ln_patents"), fmt_coef(m2, "ln_adj_cites"),
+    fmt_coef(m2, "rd_int"), fmt_coef(m2, "size"),
+    "Yes", "No", fmt_nr2(m2)
+  ),
+  `Model (3) Horse-Race` = c(
+    fmt_coef(m3, "ln_patents"), fmt_coef(m3, "ln_adj_cites"),
+    fmt_coef(m3, "rd_int"), fmt_coef(m3, "size"),
+    "Yes", "No", fmt_nr2(m3)
+  ),
+  `Model (4) + Industry FE` = c(
+    fmt_coef(m4, "ln_patents"), fmt_coef(m4, "ln_adj_cites"),
+    fmt_coef(m4, "rd_int"), fmt_coef(m4, "size"),
+    "Yes", "Yes", fmt_nr2(m4)
+  )
+)
+
+kable(reg_tbl, format = "latex", booktabs = TRUE, align = c("l", "r", "r", "r", "r")) %>%
+  kable_styling(latex_options = c("hold_position", "scale_down"), full_width = TRUE) %>%
+  row_spec(0, bold = TRUE, color = "white", background = "#13294B") %>%
+  row_spec(2, bold = TRUE, color = "#13294B", background = "#EDF3FA")
+```
+
+*Standard errors in parentheses. p < 0.05; p < 0.01. Raw patent quantity and R&D intensity become insignificant once industry effects are included.*
+
+---
+
+> **Economic Takeaway:** US equity markets systematically underreact to technological influence due to ASC 730 R&D expensing, investor attention constraints, and high idiosyncratic volatility among top innovators ($SD = 0.6729$). Investors who look beyond GAAP earnings and raw patent counts to evaluate citation quality capture substantial risk-adjusted outperformance.

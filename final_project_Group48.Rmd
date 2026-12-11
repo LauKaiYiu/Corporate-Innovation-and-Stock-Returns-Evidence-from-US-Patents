@@ -1,0 +1,856 @@
+---
+title: "ACCT3112 Final Project"
+author: "Lau Kai Yiu (3036240230), Liu Cheng-Chun (3036188987), Wong, Chung Po Marcus
+  (3036239451)"
+subtitle: ACCT 3112 Accounting Data Management and Analytics
+output:
+  html_document:
+    toc: true
+    toc_depth: '2'
+    df_print: paged
+  pdf_document:
+    toc: true
+    toc_depth: 2
+urlcolor: blue
+toccolor: black
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+library(RPostgres)
+library(DBI)
+library(dplyr)
+library(dbplyr)
+library(lubridate)
+library(stargazer)
+library(knitr)
+library(ggplot2)
+library(scales)
+library(tibble)
+library(tidyverse)
+```
+
+# Abstract
+
+This report aims to examine whether corporate innovation creates measurable values for shareholders and whether the US stock markets correctly price these patent-based innovations. By obtaining a total of 40,330 observations across listed firms in US stock markets from 2011 to 2019 from WRDS US Patent (patents, citations, and a link to Compustat firms) and integrated with Compustat firm fundamentals and CRSP monthly stock returns, we then evaluated the relationship of both raw patent quantity and citation-weighted patent influence against the 12-month future market-adjusted Cumulative Abnormal Returns (CAR).
+
+This study proceeds in two complementary stages. First, in Stage 1, the Univariate Portfolio Analysis test suggested a significantly positive relationship between citation-weighted influence and subsequent stock market returns; While in Stage 2, the Multivariate Regression Analysis indicated that it is in fact technological quality of the patents that drives equities performance, rather than the volume or the spending amount.
+
+These findings conclude that technological influence is the primary driver of innovation-related equity performance and that stock markets do not fully incorporate patent quality into valuation.
+
+# 1. Introduction
+
+Corporate innovation is widely considered to be a primary driver for long-term enterprise value. Companies that successfully invent and commercialize new technologies often cement competitive advantages, expand profit margins, and generate superior performance in stock markets. However, it has long been an ongoing challenge to efficiently price intangible technological assets. Objectively, under the semi-strong form of Efficient Market Hypothesis, current stock prices should already reflect all publicly-available information and rapidly adjust to new public news. Therefore, under such hypothesis, the intangible technological assets, which received patent grants issued by official authorities and disclosed in public records and financial statements, should not imply any predictable relationship with future market performance. In practice, however, some structural factors may account for the impediment of immediate stock price movements.
+
+First, the current guidance under Accounting Standards Codification 730, Research and Development, requires R&D costs to be expensed as incurred, on the view that at the time R&D costs are incurred, the future benefits are at best uncertain. Since the costs are reported on income statements as expense items, a study by Leung, Evans, & Mazouz (2020) discovered that investors may only notice the decreased earnings at first glance and ignore the disclosure sections for the relevant R&D items. Additionally, while the commercial payoff of R&D typically takes months and years to materialize, investors are rather conservative in this case and would only gradually start to incorporate the potential materialization of the innovation into their valuation to the equities (Huang et al., 2022).
+
+Second, from a behavioral finance perspective, given the technical nature of R&D, public investors who do not possess relevant expertise may not fully evaluate complex patent portfolios, technological spillovers, and citation networks, which further result in stock markets underreacting to such technological breakthroughs (Hirshleifer et al., 2018). Moreover, firms may file for patent grants for several different purposes. Some patents are rather defensive and strategic in nature to prevent rivals from gaining the edge from them, while others merely protect minor tweaks or product variations rather than core technological leaps. Although these patents inflate raw patent counts, they do not actually contribute to major economic value. (Hsu, Lee, & Zhou, 2022) Therefore, the study selected patent citation records to better measure the value of the patents given that citation-weighted metrics align more closely with economic value (Kogan et al., 2017).
+
+# 2. Research Question
+
+To critically examine whether corporate innovation creates value for shareholders, the study primarily addresses the following three research questions:
+
+**Research Question 1: Do firms that produce more patents earn higher future stock returns?**
+
+The question tests the relationship between innovation quantity and equity market performance. We research on whether there exists a significant relationship between larger patents volume and higher future stock returns.
+
+**Research Question 2: Do firms that produce more influential patents earn higher future stock returns?**
+
+The question evaluates whether the innovation quality and patents influence drive equity performance independently of the volume effect. The study also examines whether such predictive power is shared among the industry.
+
+**2.3 Research Question 3: Does the stock market fully incorporate the information in firms’ innovation activities, or is innovation mispriced?**
+
+The question aims to discover whether equity prices fully reflect all the publicly available information regarding the patents as described in semi-strong market efficiency hypothesis, or is innovation mispriced so that there exists some trading strategies to capture such arbitrage opportunities.
+
+# 3. Data Sources and Sample Construction
+
+To construct a comprehensive and objective analysis, this report integrates three primary databases accessed through Wharton Research Data Services (WRDS):
+
+**WRDS US Patents (`wrdsapps_patents`)**
+
+It provides patent records such as patent numbers and grant data (`uspatents_meta`), patent citation records (`uspatents_citations`) and the patent-to-Compustat linking table (`uspatents_gvkey_linking`), covering patents granted from 2011 to 2019.
+
+**Compustat Fundamentals Annual (`comp.funda`)**
+
+It provides the annual accounting and financial statement data of the company, including total assets (at), operating income after depreciation (oiadp), R&D expenditure (xrd), common equity (ceq), fiscal year-end share price (`prcc_f`), share outstanding and SIC industry codes which is a standard industrial consolidated domestic firms accounting filter (indfmt == 'INDL', datafmt == 'STD', consol == 'C', popsrc == 'D'), across fiscal years 2010 to 2020
+
+**CRSP Monthly Stock and Index Files (crsp.msf, crsp.msi, `crsp.ccmxpf_lnkhist`)**
+
+It provides monthly returns for each stock (ret) and value-weighted market index returns (vwretd) from 2011 to 2021. These are merged to Compustat through CRSP–Compustat Merged (CCM) historical linking table to match each Compustat company code (gvkey) with its CRSP stock code (permno).
+
+To calculate 12-month future stock returns for all fiscal years from 2011 to 2019, this report extends CRSP data to December 2021. The accumulation of future stock return begins four months after the end of each firm’s fiscal year (datadate) and spans a 12-month holding windows (t+4 to t+15 months) to eliminate look-ahead bias, ensuring financial statement variables and the number of annual patents are publicly available before portfolios are formed.
+
+To ensure the reasonability, completeness, and comparability of data, firms with negative total assets, missing financial controls, and invalid CRSP-Compustat links or incomplete 12-month forward return window are removed. This filtering yields a final regression sample of 40,330 firm-year observations. Out of these, 40,050 observations contain non-missing 2-digit SIC codes for industry fixed effects, while 14,727 observations have more than zero patents which are used for the innovation quintile portfolio classification.
+
+# 4. Methodology
+
+## 4.1 Variable Definitions
+
+The following table defines all innovation metrics, stock return measures and control variables.
+
+```{r, echo = FALSE}
+var_def <- tibble(
+  Variable = c(
+    "ln_patents",
+    "pat_per_at",
+    "adj_cites",
+    "ln_adj_cites",
+    "cites_per_at",
+    "CAR",
+    "size",
+    "bm",
+    "roa",
+    "rd_int",
+    "fyear / sic2"
+  ),
+  Category = c(
+    "Innovation Quantity",
+    "Innovation Quantity",
+    "Patent Quality",
+    "Innovation Influence",
+    "Innovation Influence",
+    "Dependent Variable",
+    "Control Variable",
+    "Control Variable",
+    "Control Variable",
+    "Control Variable",
+    "Fixed Effects"
+  ),
+  `Definition / Construction` = c(
+    "Natural log of one plus firm-year patent count: ln(1 + patent_count).",
+    "Asset-scaled patent intensity: patent_count / total assets (at). Used for Table 4 quintile sorts.",
+    "Patent-level forward citations divided by the mean forward citations of all patents granted in the same year.",
+    "Natural log of one plus firm-year sum of truncation-adjusted citations: ln(1 + total_adj_cites).",
+    "Asset-scaled citation intensity: total_adj_cites / total assets (at). Used for Table 3 quintile sorts.",
+    "12-month future market-adjusted Cumulative Abnormal Return summed over months t+4 to t+15.",
+    "Firm size, measured as natural log of fiscal year-end market capitalization: ln(prcc_f * csho).",
+    "Book-to-market ratio: common equity (ceq) divided by market capitalization.",
+    "Operating profitability: operating income after depreciation (oiadp) divided by total assets (at).",
+    "R&D intensity: R&D expenditure (xrd, with missing values set to 0) divided by total assets (at).",
+    "Fiscal year indicators and 2-digit SIC industry indicators (first two digits of sich)."
+  )
+)
+
+kable(
+  var_def,
+  booktabs = TRUE,
+  caption = "Summary of Key Variable Definitions"
+)
+```
+
+One specific thing we paid extra attention to was the right truncation bias. Patents granted in 2011 have up to nine years to accumulate forward citations, while patents granted in 2019 have a much shorter citation window. To normalise this, we followed Hall, Jaffe and Trajtenberg’s approach (2005). Each patent’s raw citation count is normalised by the mean forward citations of all patents granted in the same cohort year. $$\text{AdjCites}_p = \frac{\text{Citations}_p}{\overline{\text{Citations}}_{\text{year}(p)}}$$ Adjusted citations are then summed to the firm-year level (`total_adj_cites`). ($\text{TotalAdjCites}_{i,t} = \sum_{p \in (i,t)} \text{AdjCites}_p$) Because patent and citation totals are highly skewed to the right across different firms, we transform these totals using logarithms to reduce the influence of outliers, while retaining firms that had recorded 0 patents. ($\text{ln\_patents}_{i,t} = \ln(1 + \text{PatentCount}_{i,t})$ and $\text{ln\_adj\_cites}_{i,t} = \ln(1 + \text{TotalAdjCites}_{i,t})$) To sort portfolios among active innovators, patent and citation counts are scaled by total assets (`pat_per_at` and `cites_per_at`) so that small but highly innovative firms are evaluated on more equal grounds with large conglomerates. ($\text{cites\_per\_at}_{i,t} = \text{TotalAdjCites}_{i,t} / \text{Assets}_{i,t}$)
+
+To calculate the monthly market-adjusted abnormal returns, we subtract the CRSP value-weighted market return from each stock’s monthly return ($\text{AbnRet}_{i,m} = R_{i,m} - R_{\text{vwretd},m}$) Summing monthly abnormal returns from month 4 through month 15 after the fiscal year end gets us the 12 month future cumulative abnormal return. $$\text{CAR}_{i,t+1} = \sum_{m=4}^{15} \text{AbnRet}_{i,m}$$
+
+## 4.2 Empirical Design
+
+The empirical investigation will be conducted in two stages.
+
+**Stage 1 - Univariate Portfolio Sorting**: This stage looks at whether a company’s patent activity can predict its stock performance. We use two different ways to measure innovation: how many patents they get, and how important those patents are based on citations. Our sorting and testing procedures are as follows:
+
+**1.  Grouping the Companies**
+
+We use 14,727 firm-year observations from fiscal years 2011 to 2019, only including companies that are actively making new patents. Every fiscal year, we sort the companies into 5 quintiles (1 = lowest, 5 = highest). We run this sorting twice, using Patent Quality (`cites_per_at`) and Patent Quantity (`pat_per_at`) respectively.
+
+**2.  Calculating Returns** 
+
+For each quintile, we calculate three main things to see how they performed over the next year: Average 12-month CARs, which measures outperformance; standard deviations, which measures volatility, and one-sample t-statistics, to see if the average return of that quintile is statistically different from zero.
+
+**3.  Testing the Arbitrage Opportunity** 
+
+To see if a trading strategy based on patents actually makes money, we simulate a zero investment portfolio, where we long Quintile 5 (high innovation) and short Quintile 1 (low innovation). To test the strategy’s statistical significance, we use Welch's two-sample t-test. This is preferred over a regular t-test because we wanted to account for any differences in risk levels between the two quintiles.
+
+- **Stage 2 - Multivariate Panel Regression**: In this stage, we use regression models to see if patent quantity and quality can predict future stock returns, even after controlling for standard financial variables and industry types. To do this, we look at the full dataset of 40,330 firm-year observations and run 4 different Ordinary Least Squares models that build on top of each other.
+
+**1.  Regression Equation**
+
+$$\text{CAR}_{i,t+1} = \beta_0 + \beta_1 \text{ln\_patents}_{i,t} + \beta_2 \text{ln\_adj\_cites}_{i,t} + \gamma'\mathbf{X}_{i,t} + \alpha_t + \delta_j + \varepsilon_{i,t+1}$$
+
+**2.  The Four Regression Models**
+
+We run the regression four separate times, adding more variables each time to see how the results change:
+
+- **Model 1 (Quantity Only):** Tests if just the number of patents a company has (`ln_patents`) can predict future stock returns
+
+- **Model 2 (Quality Only):** Tests if just the importance of the patents (`ln_adj_cites`) can predict future stock returns.
+
+- **Model 3 (Horse-Race):** Both Quantity and Quality variables are included into the regression, along with year fixed effects. This is to show which metric is a stronger predictor when they compete against each other.
+
+- **Model 4 (Industry-Controlled):** Adds the 2-digit SIC industry fixed effects to the horse race. This is to test whether patent quantity or quality can predict returns among companies within the same industry.
+
+## 4.3 Use of R in the Analysis
+
+Every stage of data extraction, cleaning, statistical inference, and visualisation was done reproducibly in RStudio and R Markdown.
+
+- **Database Querying and Local Caching:** Direct PostgreSQL connections to WRDS were established via DBI, RPostgres, and dbplyr. Schema discovery was performed via SQL queries against `information_schema.tables` to verify exact patent table names (`wrdsapps_patents`). Server-side filter() and select() pipelines minimized network transfer volume, and extracted datasets were cached locally as compressed .rds files (saveRDS()/readRDS()) so the report knits rapidly and reproducibly without re-querying WRDS.
+
+- **Data Cleaning and Truncation Adjustment:** dplyr grouped window operations computed forward citation counts per patent, normalized citations by grant-year means to correct truncation bias, imputed zero values via coalesce() for non-patenting firms and missing R&D, and filtered out non-finite ratios using is.finite().
+
+- **Non Equi-Range Joins:** lubridate functions (%m+% months(), `floor_date()`, `ceiling_date()`) constructed exact 12-month forward holding windows (t+4 to t+15). Using dplyr's modern non-equi range join—`inner_join(crsp_abn, by = join_by(permno, ret_start <= date, ret_end >= date))`—cleanly matched Compustat firm-years to monthly CRSP returns without memory-intensive Cartesian joins or look-ahead bias.
+
+- **Modelling and Publication Output:** Annual quintile portfolios were formed via ntile(), long-short return spreads were tested using base R's Welch t.test(), nested fixed-effect regressions were estimated via lm(), and publication-ready visuals and tables were generated programmatically with ggplot2, scales, knitr::kable(), and stargazer.
+
+```{r, eval=FALSE, echo = FALSE}
+# 1. Connect to WRDS
+
+wrds <-
+  dbConnect(
+    Postgres(),
+    host = 'wrds-pgdata.wharton.upenn.edu',
+    port = 9737,
+    sslmode = 'require',
+    dbname = 'wrds',
+    user = 'YOUR_USERNAME',
+    password = 'YOUR_PASSWORD'
+  )
+```
+
+```{r, eval=FALSE, echo = FALSE}
+# 2. Verify WRDS US Patents Schema and Table Names
+# Run this section first to confirm the exact patent schema/table names on my account
+
+patent_tables <-
+dbGetQuery(
+  wrds,
+  "SELECT table_schema, table_name 
+   FROM information_schema.tables 
+   WHERE table_schema = 'wrdsapps_patents' 
+      OR (table_schema = 'wrdsapps' AND table_name LIKE '%patent%')
+   ORDER BY table_schema, table_name;"
+)
+
+patent_tables
+```
+
+```{r, eval=FALSE, echo = FALSE}
+# 3. Download WRDS US Patents Data
+# 3a. Extract patent metadata (patent numbers, grant dates, application date, assignee details)
+patents <-
+  wrds %>%
+  tbl(in_schema('wrdsapps_patents', 'uspatents_meta')) %>%
+  collect
+
+patents %>%
+  saveRDS('patents.rds')
+
+# 3b. Extract patent citations to measure patent influence
+citations <-
+  wrds %>%
+  tbl(in_schema('wrdsapps_patents', 'uspatents_citations')) %>%
+  collect
+
+citations %>%
+  saveRDS('citations.rds')
+
+# 3c. Extract the WRDS linking table mapping patent numbers (patnum) to Compustat firm IDs (gvkey)
+patent.link <-
+  wrds %>%
+  tbl(in_schema('wrdsapps_patents', 'uspatents_gvkey_linking')) %>%
+  collect
+
+patent.link %>%
+  saveRDS('patent.link.rds')
+```
+
+```{r, eval=FALSE, echo = FALSE}
+# 4. Extract Compustat North America Fundamentals Annual (comp.funda) for fiscal years 2010–2020
+# Window extends one year before and after 2011–2019 to preserve boundary fiscal year-ends
+comp <-
+  wrds %>%
+  tbl(in_schema('comp', 'funda')) %>%
+  filter(
+    fyear >= 2010,
+    fyear <= 2020,
+    indfmt == 'INDL', # Standard industrial format (excludes financial services format)
+    datafmt == 'STD', # Standardized accounting data
+    consol == 'C', # Consolidated parent-level financial statements
+    popsrc == 'D' # Domestic (US/Canadian) population source
+  ) %>%
+  select(
+    gvkey, tic, cusip, datadate, fyear, fyr, sich,
+    at, sale, oiadp, xrd, ceq, prcc_f, csho
+  ) %>%
+  collect
+
+comp %>%
+  saveRDS('comp.rds')
+```
+
+```{r, eval=FALSE, echo = FALSE}
+# 5. Download CRSP Monthly Stock and Market Index Data (2011–2021)
+# Extending to 2021 allows a full 12-month forward return window (t+4 to t+15) for 2019 fiscal years
+msf <-
+  wrds %>%
+  tbl(in_schema('crsp', 'msf')) %>%
+  filter(
+    date >= as.Date('2011-01-01'),
+    date <= as.Date('2021-12-31')
+  ) %>%
+  select(permno, date, ret, prc, shrout) %>% # Stock ID, month-end date, monthly return, price, shares
+  collect
+
+saveRDS(msf, 'msf.rds')
+
+msi <-
+  wrds %>%
+  tbl(in_schema('crsp', 'msi')) %>%
+  filter(
+    date >= as.Date('2011-01-01'),
+    date <= as.Date('2021-12-31')
+  ) %>%
+  select(date, vwretd, ewretd) %>% # Value-weighted and equal-weighted market returns
+  collect
+
+saveRDS(msi, 'msi.rds')
+```
+
+```{r, eval=FALSE, echo = FALSE}
+# 6. Download CRSP–Compustat Merged (CCM) Link Table
+# Query the CCM historical link table and map the Compustat gvkey to the CRSP permno within the valid date range.
+link.table <-
+  wrds %>%
+  tbl(in_schema('crsp', 'ccmxpf_lnkhist')) %>%
+  filter(
+    linktype %in% c('LC', 'LU', 'LS'), # Restrict to verified primary link types
+    linkprim %in% c('C', 'P') # Restrict to primary security links for each firm
+  ) %>%
+  mutate(
+    linkenddt =
+      ifelse(
+        is.na(linkenddt), max(linkenddt, na.rm = TRUE), linkenddt
+      ) 
+  ) %>% # Replace missing linkenddt (currently active links) with the maximum observed end date
+  rename(permno = lpermno) %>%
+  select(gvkey, permno, linkdt, linkenddt) %>%
+  collect
+
+link.table %>%
+  saveRDS('link.table.rds')
+```
+
+
+
+```{r, echo = FALSE}
+# 7. Load Local .rds Files
+patents     <- readRDS('patents.rds')
+citations   <- readRDS('citations.rds')
+patent.link <- readRDS('patent.link.rds')
+comp        <- readRDS('comp.rds')
+msf         <- readRDS('msf.rds')
+msi         <- readRDS('msi.rds')
+link.table  <- readRDS('link.table.rds')
+```
+
+```{r,  warning=FALSE, echo = FALSE}
+# 8. Construct Firm-Year Innovation Measures (Quantity & Influence)
+
+# 1. Calculate forward citations per patent (how many times each patent is cited)
+# Check glimpse(citations) to confirm the cited patent column name (e.g., cited_patnum or patnum_cited)
+patent_cites <- 
+  citations %>%
+  group_by(patnum = cited_patnum) %>%
+  summarise(n_cites = n(), .groups = "drop")
+
+# 2. Merge patent metadata with forward citations and Compustat link
+# Check glimpse(patents) and glimpse(patent.link) to confirm grant_date / patnum / gvkey
+firm_patents <- 
+  patents %>%
+  mutate(grant_year = year(grantdate)) %>%
+  filter(grant_year >= 2011, grant_year <= 2019) %>%
+  left_join(patent_cites, by = 'patnum') %>%
+  mutate(n_cites = coalesce(n_cites, 0)) %>%
+  # Adjust citations for truncation bias (scale by same-year average citations)
+  group_by(grant_year) %>%
+  mutate(adj_cites = n_cites / mean(n_cites, na.rm = TRUE)) %>%
+  ungroup() %>%
+  inner_join(patent.link, by = 'patnum') %>%
+  # Aggregate to firm-year level
+  group_by(gvkey, fyear = grant_year) %>%
+  summarise(
+    patent_count     = n_distinct(patnum),
+    total_cites      = sum(n_cites, na.rm = TRUE),
+    total_adj_cites  = sum(adj_cites, na.rm = TRUE),
+    .groups = 'drop'
+  )
+```
+
+```{r, warning=FALSE, message=FALSE, echo = FALSE}
+# 9. Merge with Compustat & CRSP (12-Month Future CAR)
+
+# 1. Merge firm-year patent metrics with Compustat accounting fundamentals (2011–2019)
+firm_data <- 
+  comp %>%
+  filter(fyear >= 2011, fyear <= 2019, at > 0) %>%
+  left_join(firm_patents, by = c('gvkey', 'fyear')) %>%
+  mutate(
+    # Assign 0 to firm-years with no matched patents or missing R&D expenditure (standard convention)
+    patent_count    = coalesce(patent_count, 0),
+    total_adj_cites = coalesce(total_adj_cites, 0),
+    xrd             = coalesce(xrd, 0),
+    
+    # Innovation variables: log(1 + x) mitigates right-skewness; asset-scaling normalizes for firm size
+    ln_patents   = log(1 + patent_count),
+    ln_adj_cites = log(1 + total_adj_cites),
+    pat_per_at   = patent_count / at,
+    cites_per_at = total_adj_cites / at,
+    
+    # Standard financial control variables
+    mkt_cap = prcc_f * csho,                          # Fiscal year-end equity market capitalization
+    size    = ifelse(mkt_cap > 0, log(mkt_cap), NA),  # Firm size: ln(Market Cap)
+    bm      = ifelse(mkt_cap > 0, ceq / mkt_cap, NA), # Book-to-market equity ratio
+    roa     = oiadp / at,                             # Operating profitability (Return on Assets)
+    rd_int  = xrd / at,                               # R&D intensity (R&D expense / Total Assets)
+    sic2    = substr(as.character(sich), 1, 2)        # 2-digit SIC code for industry fixed effects
+  ) %>%
+  # Remove observations with missing or infinite control variables
+  filter(is.finite(size), is.finite(bm), is.finite(roa))
+
+# 2. Calculate monthly market-adjusted abnormal returns (stock return minus value-weighted market index)
+crsp_abn <- 
+  msf %>%
+  left_join(msi, by = 'date') %>%
+  mutate(abn_ret = ret - vwretd) %>%
+  select(permno, date, abn_ret)
+
+# 3. Link Compustat to CRSP and compute 12-month future CAR (t+4 to t+15 months)
+analysis_data <- 
+  firm_data %>%
+  left_join(link.table, by = 'gvkey', relationship = 'many-to-many') %>% # Keep only links active on the firm's fiscal year-end date (datadate)
+  filter(datadate >= linkdt, datadate <= linkenddt) %>%
+  mutate(
+    ret_start = floor_date(datadate %m+% months(4), 'month'),
+    ret_end   = ceiling_date(datadate %m+% months(15), 'month') - days(1)
+  ) %>% # Wait 4 months after fiscal year-end to eliminate look-ahead bias (ensuring 10-K/patent availability)
+        # Hold for 12 months: from month t+4 through month t+15
+  
+  # Non-equi range join matching each firm-year to its exact 12 monthly return observations in CRSP
+  inner_join(crsp_abn, by = join_by(permno, ret_start <= date, ret_end >= date)) %>%
+  group_by(gvkey, fyear, sic2, patent_count, total_adj_cites, ln_patents,
+           ln_adj_cites, pat_per_at, cites_per_at, size, bm, roa, rd_int) %>%
+  summarise(
+    CAR = sum(abn_ret, na.rm = TRUE),
+    n_months = n(),
+    .groups = 'drop'
+  ) %>%
+  # Require a complete 12-month return history to prevent partial-year survivorship distortion
+  filter(n_months == 12, is.finite(CAR))
+```
+
+```{r, echo = FALSE}
+# 10: Portfolio Sorting (Testing Quantity, Influence, and Mispricing)
+
+# Restrict to actively patenting firm-years (patent_count > 0) and sort annually into quintiles
+# Sorting within each fiscal year (group_by(fyear)) prevents time-trend contamination
+portfolios <- 
+  analysis_data %>%
+  filter(patent_count > 0) %>%
+  group_by(fyear) %>%
+  mutate(
+    qty_quintile  = ntile(pat_per_at, 5), # Quintiles of asset-scaled patent quantity (1=Low, 5=High)
+    qual_quintile = ntile(cites_per_at, 5) # Quintiles of asset-scaled citation influence (1=Low, 5=High)
+  ) %>%
+  ungroup()
+
+# Calculate sample size, mean 12-month CAR, standard deviation, and t-statistic by Influence Quintile
+qual_summary <- 
+  portfolios %>%
+  group_by(qual_quintile) %>%
+  summarise(
+    N = n(),
+    Mean_CAR = mean(CAR, na.rm = TRUE),
+    SD_CAR   = sd(CAR, na.rm = TRUE),
+    t_stat   = Mean_CAR / (SD_CAR / sqrt(N)),
+    .groups  = 'drop'
+  )
+
+# Compute sample size, mean 12-month CAR, standard deviation, and t-statistic by Quantity Quintile
+qty_summary <-
+  portfolios %>%
+  group_by(qty_quintile) %>%
+  summarise(
+    N = n(),
+    Mean_CAR = mean(CAR, na.rm = TRUE),
+    SD_CAR   = sd(CAR, na.rm = TRUE),
+    t_stat   = Mean_CAR / (SD_CAR / sqrt(N)),
+    .groups  = 'drop'
+  )
+
+# Long-Short Hedge Portfolio (Q5 - Q1) t-test
+q5_ret <- 
+  portfolios %>% filter(qual_quintile == 5) %>% pull(CAR)
+q1_ret <- 
+  portfolios %>% filter(qual_quintile == 1) %>% pull(CAR)
+spread_test <- t.test(q5_ret, q1_ret)
+```
+
+```{r, comment=NA, warning=FALSE, message=FALSE, echo = FALSE}
+# 11: Regression Analysis (Controlling for Risk Factors)
+
+# Model 1: Patent Quantity only
+m1 <- lm(CAR ~ ln_patents + size + bm + roa + rd_int + factor(fyear), data = analysis_data)
+
+# Model 2: Patent Influence (Citation-Weighted) only
+m2 <- lm(CAR ~ ln_adj_cites + size + bm + roa + rd_int + factor(fyear), data = analysis_data)
+
+# Model 3: Horse-race (Quantity vs. Influence together)
+m3 <- lm(CAR ~ ln_patents + ln_adj_cites + size + bm + roa + rd_int + factor(fyear), data = analysis_data)
+
+# Model 4: Horse-race with Year + Industry (2-digit SIC) Fixed Effects
+m4 <-
+  lm(
+    CAR ~ ln_patents + ln_adj_cites + size + bm + roa + rd_int +
+      factor(fyear) + factor(sic2),
+    data = analysis_data
+  )
+```
+
+# 5. Empirical Findings
+
+## 5.1 Sample Summary Statistics
+
+```{r, echo=FALSE}
+summary_stats <- analysis_data %>%
+  select(
+    CAR, patent_count, total_adj_cites, ln_patents,
+    ln_adj_cites, size, bm, roa, rd_int
+  ) %>%
+  pivot_longer(
+    cols = everything(),
+    names_to = "Variable",
+    values_to = "Value"
+  ) %>%
+  group_by(Variable) %>%
+  summarise(
+    N      = n(),
+    Mean   = mean(Value, na.rm = TRUE),
+    SD     = sd(Value, na.rm = TRUE),
+    P25    = quantile(Value, 0.25, na.rm = TRUE),
+    Median = median(Value, na.rm = TRUE),
+    P75    = quantile(Value, 0.75, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+kable(
+  summary_stats,
+  digits = 3,
+  booktabs = TRUE,
+  caption = "Summary Statistics (2011--2019 Firm-Year Panel)"
+)
+```
+
+## 5.2 Corporate Patenting Trends (2011–2019)
+
+```{r, echo = FALSE}
+# Aggregate total patents granted and number of active patenting firms per fiscal year
+patent_trends <- analysis_data %>%
+  group_by(fyear) %>%
+  summarise(
+    total_patents   = sum(patent_count, na.rm = TRUE),
+    patenting_firms = sum(patent_count > 0, na.rm = TRUE),
+    .groups = 'drop'
+  )
+
+# Plot annual patent grant volume using a combined bar and line chart
+fig1 <- ggplot(patent_trends, aes(x = factor(fyear), y = total_patents, group = 1)) +
+  geom_col(fill = "grey85", color = "black", width = 0.6) +
+  geom_line(color = "black", linewidth = 0.8) +
+  geom_point(color = "black", size = 2.5) +
+  geom_text(
+    aes(label = comma(total_patents)),
+    vjust = -0.8,
+    size = 3.2,
+    color = "black"
+  ) +
+  scale_y_continuous(
+    labels = comma,
+    expand = expansion(mult = c(0, 0.15))
+  ) +
+  labs(
+    title = "Figure 1: Annual Patents Granted to Public US Firms (2011-2019)",
+    subtitle = "Matched WRDS US Patents, Compustat, and CRSP Sample",
+    x = "Fiscal Year",
+    y = "Total Patents Granted"
+  ) +
+  theme_classic(base_size = 11) +
+  theme(
+    plot.title = element_text(face = "bold", hjust = 0.5),
+    plot.subtitle = element_text(hjust = 0.5, color = "grey30"),
+    panel.background = element_rect(fill = "white", color = NA),
+    plot.background = element_rect(fill = "white", color = NA),
+    axis.line = element_line(color = "black"),
+    axis.text = element_text(color = "black")
+  )
+
+fig1
+```
+
+Figure 1 illustrates the annual number of patents granted to US publicly traded firms in the matched Compustat-CRSP sample from 2011 to 2019. Corporate patents grew significantly by 38.9%, rising from 66,608 in 2011 to the peak of 92,508 in 2019. The growth was particularly rapid from 2011 to 2014, reaching 84,264 grants, followed by a temporary 5.0% decline in 2015. This pattern aligns with the stricter patent eligibility standards adopted by the US Patent and Trademark Office following the 2014 ruling in Alice Corp. v. CLS Bank (2014). Then, it resumed its steady expansion in 2019. Since the total number of patents grants increases substantially over time, later cohorts have shorter windows to accumulate citations, adjusting citation count based on grant-year cohort average and incorporating year-fixed effect into all regressions are necessary methodological safeguards.
+
+## 5.3 Univariate Portfolio Analysis: Patent Importance and Patent Quantity
+
+Table 3 and figure 2 illustrate the average 12-month future CAR across the five citation weighted patent importance quintiles (`cites_per_at`). This is for the 14,727 patenting firm-year observations.
+
+```{r,  warning=FALSE, echo=FALSE}
+qual_spread <- tibble(
+  qual_quintile = "High - Low Spread (Q5 - Q1)",
+  N        = length(q5_ret) + length(q1_ret),
+  Mean_CAR = mean(q5_ret, na.rm = TRUE) - mean(q1_ret, na.rm = TRUE),
+  SD_CAR   = NA,
+  t_stat   = as.numeric(spread_test$statistic)
+)
+
+qual_table <- qual_summary %>%
+  mutate(qual_quintile = paste("Quintile", qual_quintile)) %>%
+  bind_rows(qual_spread)
+
+kable(
+  qual_table,
+  digits = 4,
+  booktabs = TRUE,
+  col.names = c("Patent Influence Quintile", "N", "Mean 12-Month CAR", "Std. Dev. (CAR)", "t-statistic"),
+  caption = "12-Month Future CAR by Patent Influence Quintile (2011--2019)"
+)
+```
+
+*Note: Welch two-sample t-test for Q5 vs. Q1 yields t = 3.7738, df = 5,709.4, p = 0.0001624, with a 95% confidence interval of [+2.93%, +9.28%]. Denotes p \< 0.01.*
+
+```{r, echo = FALSE}
+# Calculate standard errors and 95% confidence intervals (Mean +/- 1.96 * SE) for plotting
+plot_qual <- qual_summary %>%
+  mutate(
+    se       = SD_CAR / sqrt(N),
+    ci_lower = Mean_CAR - 1.96 * se,
+    ci_upper = Mean_CAR + 1.96 * se,
+    label    = sprintf("%+.2f%%", Mean_CAR * 100),
+    quintile_label = paste0("Q", qual_quintile, ifelse(qual_quintile == 1, "\n(Lowest)", ifelse(qual_quintile == 5, "\n(Highest)", "")))
+  )
+
+# Plot mean 12-month CAR across influence quintiles, highlighting Q5 and annotating the Q5-Q1 spread
+fig2 <- ggplot(plot_qual, aes(x = factor(qual_quintile), y = Mean_CAR)) +
+  geom_col(
+    aes(fill = factor(qual_quintile == 5)),
+    color = "black",
+    width = 0.55,
+    show.legend = FALSE
+  ) +
+  scale_fill_manual(values = c("FALSE" = "grey85", "TRUE" = "grey30")) +
+  geom_errorbar(
+    aes(ymin = ci_lower, ymax = ci_upper),
+    width = 0.15,
+    linewidth = 0.6,
+    color = "black"
+  ) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "black", linewidth = 0.5) +
+  geom_text(
+    aes(
+      label = label,
+      y = ifelse(Mean_CAR >= 0, ci_upper + 0.006, ci_lower - 0.006)
+    ),
+    size = 3.5,
+    fontface = "bold",
+    color = "black"
+  ) +
+  annotate(
+    "label",
+    x = 2.0,
+    y = 0.088,
+    label = "Long-Short Spread (Q5 - Q1): +6.10%\nWelch t = 3.77 (p = 0.00016)",
+    size = 3.3,
+    fill = "white",
+    color = "black",
+    label.size = 0.4
+  ) +
+  scale_x_discrete(labels = plot_qual$quintile_label) +
+  scale_y_continuous(
+    labels = percent_format(accuracy = 1),
+    limits = c(-0.035, 0.105)
+  ) +
+  labs(
+    title = "Figure 2: 12-Month Future Abnormal Returns by Patent Influence Quintile",
+    subtitle = "Mean Market-Adjusted CAR with 95% Confidence Intervals (2011-2019)",
+    x = "Citation-Weighted Patent Influence Quintile",
+    y = "Mean 12-Month Future CAR"
+  ) +
+  theme_classic(base_size = 11) +
+  theme(
+    plot.title = element_text(face = "bold", hjust = 0.5),
+    plot.subtitle = element_text(hjust = 0.5, color = "grey30"),
+    panel.background = element_rect(fill = "white", color = NA),
+    plot.background = element_rect(fill = "white", color = NA),
+    axis.line = element_line(color = "black"),
+    axis.text = element_text(color = "black")
+  )
+
+fig2
+```
+
+Three interesting patterns emerge:
+
+**1. Strong Positive Progression**
+
+Future abnormal returns rise clearly with citation-weighted patent importance. Quintile 1 slightly underperforms the market (-0.51%, statistically indistinguishable from zero with t = -0.49), whereas returns jump to 3.05% in Quintile 2 (t = 2.87), plateau across Quintile 3 (+4.21%) and Quintile 4 (+4.19%), and finally peak at +5.6% in Quintile 5 (t = 4.51). Confidence intervals lie strictly above zero for every quintile except the first.
+
+**2. Economically and Statistically Significant Long-Short Spread** 
+
+A zero investment portfolio buying Quintile 5 and shorting Quintile 1 would generate an average annual abnormal return of +6.10%. The Welch two-sample t-test confirms high statistical significance (t = 3.7738, p = 0.00016), with +2.93% and +9.28% as the lower and upper bounds of the 95% confidence interval respectively.
+
+**3. Elevated Risk Among Top Innovators** 
+
+Quintile 5 displays the largest return volatility (SD = 0.6729 vs 0.5029-0.5759 in lower quintiles). This reflects the high risk, high payoff upside nature of breakthrough technological innovations.
+
+For comparison, table 3 and presents the univariate portfolio, sorted based on patent quantity, scaled according to asset volume (`pat_per_at`).
+
+```{r, echo=FALSE}
+q5_qty <- portfolios %>% filter(qty_quintile == 5) %>% pull(CAR)
+q1_qty <- portfolios %>% filter(qty_quintile == 1) %>% pull(CAR)
+qty_spread_test <- t.test(q5_qty, q1_qty)
+
+qty_spread <- tibble(
+  qty_quintile = "High - Low Spread (Q5 - Q1)",
+  N        = length(q5_qty) + length(q1_qty),
+  Mean_CAR = mean(q5_qty, na.rm = TRUE) - mean(q1_qty, na.rm = TRUE),
+  SD_CAR   = NA,
+  t_stat   = as.numeric(qty_spread_test$statistic)
+)
+
+qty_table <- qty_summary %>%
+  mutate(qty_quintile = paste("Quintile", qty_quintile)) %>%
+  bind_rows(qty_spread)
+
+kable(
+  qty_table,
+  digits = 4,
+  booktabs = TRUE,
+  col.names = c("Patent Quantity Quintile", "N", "Mean 12-Month CAR", "Std. Dev. (CAR)", "t-statistic"),
+  caption = "12-Month Future CAR by Patent Quantity Quintile (2011--2019)"
+)
+```
+
+*Note: Portfolios are formed annually by sorting patenting firms (`patent_count > 0`) into quintiles of asset-scaled patent counts (`pat_per_at`).*
+
+While patent quantity also produces a large gap in returns between the top and bottom quintiles (an 8.46% difference, going from -0.82% in Quintile 1 up to +7.64% in Quintile 5), two features warrant our caution.
+
+**1. Non-Monotonic Trend** 
+
+The returns do not go up smoothly. Instead, the average returns actually drop from +2.57% in Quintile 2 to +1.83% in Quintile 3 before surging in later Quintiles. Having more patents does not always guarantee higher returns in the middle quintiles.
+
+**2. High Innovation Means High Risk**
+
+The standard deviation for Quintile 5 shoots up to 0.8536, which is more than double of the volatility of Quintile 1 (0.3557). This is largely due to how we scaled our data. When we divide raw patent counts by total assets to get our metric, it naturally concentrates small-cap, high-beta tech, and biotech firms into the top quintile. Therefore, to isolate the true effect from innovation, multivariate regressions that control for firm size, R&D Intensity, and industry type is essential.
+
+## 5.4 Multivariate Regression Analysis
+
+Table 5 reports the four nested OLS regression models. They are estimated across the full matched Compustat-CRSP panel (N = 40,330 in Models 1-3; N = 40050 in Model 4 with 2-digit SIC fixed effects).
+
+```{r, echo=FALSE, comment=NA, warning=FALSE, message=FALSE}
+stargazer(
+  m1, m2, m3, m4,
+  type = "text",
+  title = "Corporate Innovation and 12-Month Future Abnormal Returns (2011--2019)",
+  omit = c("factor\\(fyear\\)", "factor\\(sic2\\)"),
+  add.lines = list(
+    c("Year Fixed Effects", "Yes", "Yes", "Yes", "Yes"),
+    c("Industry Fixed Effects", "No", "No", "No", "Yes")
+  ),
+  omit.stat = c("f", "ser")
+)
+```
+
+*Note: Dependent variable is 12-month future market-adjusted CAR. Standard errors are reported in parentheses.* *Significance levels: p \< 0.10; p \< 0.05; p \< 0.01.*
+
+The four regression models reveal four key insights:
+
+**1. Strong Individual Predictability (Models 1 & 2)** 
+
+When tested on their own, while controlling for standard financial variables and year fixed effects, both patent quantity (`ln_patents`, $\beta = 0.021$, $p < 0.01$) and patent quality (`ln_adj_cites`, $\beta = 0.021$, $p < 0.01$) are highly positive and statistically significant. Economically, a one-unit increase in either log innovation metric, which corresponds to roughly a 2.7-fold expansion in patent output or citation-weighted influence, is associated with a +2.10% increase in 12-month future abnormal returns.
+
+**2. Horse-Race Without Industry Controls (Model 3)** 
+
+When both of the aforementioned measures are included simultaneously, multicollinearity between patent counts and total citations increases standard errors from 0.002 to 0.005. Also, both `ln_patents` (0.012) and `ln_adj_cites` (0.010) remain statistically significant at the 5% level. This suggests that across the broader market, both patent volume and patent influence correlates with outperformance in the future.
+
+**3. Within-Industry Test (Model 4)** 
+Finally, we introduce the 2-digit SIC industry fixed effects. Doing so increases the model’s explanatory power (The adjusted R squared increases from 0.065 to 0.073). It also reveals the study’s most striking insight:
+
+While patent quantity (`ln_patents` = 0.008, SE = 0.006) and R&D intensity (`rd_int` = 0.019, SE = 0.016) both lost statistical significance, by contrast, citation-weighted patent influence remains positive and statistically significant at the 5% level (`ln_adj_cites` = 0.011, SE = 0.005).
+
+This shows that a lot of the apparent return to patent volume and R&D spending in Models 1-3 reflected cross-industry differences. For example, high patenting tech sectors outperforming low patenting other sectors. When comparing within the same industry, only producing patents that genuinely advance the field consistently predicts future abnormal stock returns.
+
+**4. Control Variables** 
+
+Firm size carries a consistently negative and highly significant coefficient (-0.016 to -0.017) across all four regressions. This reflects the classic small-firm return premium, which is the historical tendency for small-cap forms to outperform large-cap stocks to compensate investors for high business and liquidity risks. Book to market (bm) and operating profitability (roa) are statistically insignificant across 2011-2019.
+
+# 6. Discussion, Economic Interpretation, and Limitations
+
+## 6.1 Why Does the Market Misprice Patent Influence?
+
+2011-2019 was an era characterised by algorithm trading and rapid data dissemination. Given this, how can a +6.10% annual long-short spread, and a statistically significant within-industry citation premium persist? To answer this question, we identified three structural sources of mispricing:
+
+**1. Accounting Distortion under US GAAP (ASC 730)**
+
+Under ASC 730, R&D expenditures must be expensed as incurred rather than capitalised. However, doing so also suppresses current operating income and book equity, causing traditional valuation ratios (such as P/E, Book-to-Market, ROA) to punish firms that are actively investing in building valuable intellectual properties. Hence, investors anchored on GAAP earnings systematically undervalue quality innovators until their patents eventually translate into realised revenue growth.
+
+**2. Limited Investor Attention and Information Obscurity**
+
+While aggregate R&D spending and patent counts are relatively easy to observe in financial filings and press releases, assessing technological influence is less straightforward. It requires tracking citation networks across USPTO filings (Cohen et al., 2013; Hirshleifer et al., 2013), and some level of domain expertise. Because citation quality is less readily available than, for example, quarterly earnings surprises, market prices incorporate information about patent quality gradually instead of instantaneously.
+
+**3. Limits to Arbitrage**
+
+As shown in Table 3, innovators in Quintile 5 show elevated return volatility (SD = 0.6729), and the commercial payoff from successful patents are only realised over multi-year horizons. High firm specific risk and long holding periods deter arbitrageurs from aggressively capitalising on the pricing anomaly.
+
+## 6.2 Limitations and Avenues for Future Research
+
+Several key limitations have been noted and should be considered when interpreting these findings in future research:
+
+**1. Late Sample Citation Truncation**
+
+Although scaling citations by grant-year cohort averages reduces right-truncation bias, patents granted in 2018-2019 especially have very brief forward citation windows. This causes unwanted measurement noise into the final two years of the sample.
+
+**2. Transaction and Short-Selling Costs**
+
+Real-world implementation of the long-short strategy suggested in the study would incur additional brokerage commissions, bid-ask spreads, and shorting fees, especially among smaller and riskier equities. This would erode the net realised returns.
+
+**3. Grant Date vs. Application Date Timing**
+
+Although patent grant dates confirm the actual date the information becomes public, some technological information leaks earlier upon patent application publication (which is typically 18 months after filing). Hence, comparing stock returns in application-date and grant-date event windows could be an interesting extension for future studies.
+
+**4. Risk Factor Adjustment**
+
+This study evaluates market-adjusted abnormal returns (ret - vwretd) together with regression controls for size, value, and profitability. For a more rigorous study, a future extension may test whether the Q5-Q1 long-short portfolio also generates statistically significant abnormal returns under the Fama-French five-factor plus momentum model, further isolating the effects of patent quantity and quality.
+
+# 7. Conclusion
+
+This study uses matched data from WRDS US Patents, Compustat, and CRSP between 2011 and 2019 to show that corporate innovation creates real shareholder value that the US stock market systematically misprices. Companies in the top 20% for citation-weighted patent influence earn an average 12-month future abnormal return of +5.60%, beating the bottom 20% (-0.51%) by a solid +6.10% per year. This difference is highly significant, with a Welch t-stat of 3.77 and a p-value of 0.00016. Furthermore, when running regressions across over 40,000 firm-year observations with 2-digit SIC industry fixed effects, raw patent volume and R&D spending lose their statistical significance. On the other hand, citation-weighted patent influence remains a strong, positive predictor of future stock returns (beta = 0.011, p \< 0.05).
+
+In conclusion, our findings confirm that investors underreact to the actual quality of a company's innovation. This implies that investors who look past basic GAAP earnings and raw patent counts to evaluate the actual influence of those intellectual properties can outperform the market.
+
+# 8. References
+
+## References
+
+Alice Corp. Pty. Ltd. v. CLS Bank International, 573 U.S. 208 (2014).
+
+Cohen, L., Diether, K., & Malloy, C. (2013). Misvaluing innovation. *The Review of Financial Studies*, 26(3), 635–666. <https://doi.org/10.1093/rfs/hhs183>
+
+Hall, B. H., Jaffe, A., & Trajtenberg, M. (2005). Market value and patent citations. The RAND Journal of Economics, 36(1), 16–38.
+
+Hirshleifer, D., Hsu, P.-H., & Li, D. (2013). Innovative efficiency and stock returns. Journal of Financial Economics, 107(3), 632–654. <https://doi.org/10.1016/j.jfineco.2012.09.011>
+
+Hirshleifer, D., Hsu, P.-H., & Li, D. (2018). Innovative originality, profitability, and stock returns. The Review of Financial Studies, 31(7), 2553–2605. <https://doi.org/10.1093/rfs/hhx101>
+
+Hsu, P.-H., Lee, H.-H., & Zhou, T. (2022). Patent thickets, stock returns, and conditional CAPM. Management Science, 68(11), 8343–8367. <https://doi.org/10.1287/mnsc.2021.4229>
+
+Huang, T., Li, J., Wu, F., & Zhu, N. (2022). R&D information quality and stock returns. Journal of Financial Markets, 57, 100599. <https://doi.org/10.1016/j.finmar.2020.100599>
+
+Kogan, L., Papanikolaou, D., Seru, A., & Stoffman, N. (2017). Technological innovation, resource allocation, and growth. The Quarterly Journal of Economics, 132(2), 665–712. <https://doi.org/10.1093/qje/qjw040>
+
+Leung, W. S., Evans, K. P., & Mazouz, K. (2020). The R&D anomaly: Risk or mispricing? Journal of Banking & Finance, 115, 105815. <https://doi.org/10.1016/j.jbankfin.2020.105815>
+
+Lev, B., & Sougiannis, T. (1996). The capitalization, amortization, and value-relevance of R&D. Journal of Accounting and Economics, 21(1), 107–138. [https://doi.org/10.1016/0165-4101(95)00410-6](https://doi.org/10.1016/0165-4101(95)00410-6){.uri}
+
+## Data Sources
+
+Center for Research in Security Prices (CRSP). CRSP Monthly Stock File (crsp.msf), Monthly Index File (crsp.msi), and CRSP/Compustat Merged Linking Table (`crsp.ccmxpf_lnkhist`) [Data set]. University of Chicago Booth School of Business. Accessed via Wharton Research Data Services (WRDS).
+
+S&P Global Market Intelligence. Compustat North America Fundamentals Annual (comp.funda) [Data set]. Accessed via Wharton Research Data Services (WRDS).
+
+Wharton Research Data Services (WRDS). WRDS US Patents Database (`wrdsapps_patents`: `uspatents_meta`, `uspatents_citations`, `uspatents_gvkey_linking`) [Data set]. University of Pennsylvania.
